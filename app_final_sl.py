@@ -14,11 +14,10 @@ st.markdown("""
 
 st.title("Conversor DI/NF-e - EFFA MOTORS")
 
-# O st.form garante que o app só processe quando você clicar no botão
-with st.form("form_conversao"):
+#with st.form("form_conversao"):
     xml_file = st.file_uploader("Upload do Arquivo (.xml) (DI):", type="xml")
     
-    # Seleção do CFOP desejado (exibido corretamente agora)
+    # Seleção do CFOP desejado (sem a linha de colunas errada)
     cfop_selecionado = st.selectbox(
         "Selecione o CFOP:",
         options=["3.101 - Insumos", "3.551 - Ativo"],
