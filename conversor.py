@@ -113,9 +113,16 @@ def _extrair_taxa_siscomex_duimp(root, ns):
     return soma_itens
 
 
-# =========================
-# LER XML DA DUIMP
-# =========================
+def _txt_local(elem, *tags):
+    if elem is None:
+        return ""
+    for tag in tags:
+        res = elem.xpath(f".//*[local-name()='{tag}']/text()")
+        if res and str(res[0]).strip():
+            return str(res[0]).strip()
+    return ""
+
+
 def ler_di(caminho_xml, df_base, dicionario_pecas):
     try:
         if hasattr(caminho_xml, "read"):
@@ -125,48 +132,46 @@ def ler_di(caminho_xml, df_base, dicionario_pecas):
             tree = etree.parse(str(caminho_xml))
 
         root = tree.getroot()
-        ns = _ns_map(root)
-        p = "d:" if ns else ""
 
-        numero_duimp = (
-            texto(root, f".//{p}Cabecalho/{p}NumeroDuimp", ns)
-            or texto(root, f".//{p}Resumo/{p}NumeroDuimp", ns)
-            or texto(root, f".//{p}DadosGerais/{p}identificacao/{p}numero", ns)
-        )
-
-        data_raw = (
-            texto(root, f".//{p}Resumo/{p}DataRegistro", ns)
-            or texto(root, f".//{p}DadosGerais/{p}identificacao/{p}dataRegistro", ns)
-            or texto(root, f".//{p}Cabecalho/{p}GeradoEm", ns)
-        )
+        numero_duimp = _txt_local(root, "NumeroDuimp", "numero")
+        data_raw = _txt_local(root, "DataRegistro", "dataRegistro", "GeradoEm")
         data_duimp = _formatar_data_iso(data_raw)
 
-        taxa_siscomex_duimp = _extrair_taxa_siscomex_duimp(root, ns)
+        # Taxa Siscomex (TAXA_UTILIZACAO)
+        taxa_siscomex_duimp = 0.0
+        for trib in root.xpath(".//*[local-name()='Tributo'][@tipo='TAXA_UTILIZACAO']"):
+            val = _txt_local(trib, "ARecolher", "Recolhido")
+            if val:
+                taxa_siscomex_duimp = numero_xml(val)
+                break
+        if taxa_siscomex_duimp == 0.0:
+            for trib in root.xpath(".//*[local-name()='tributoCalculado']"):
+                if _txt_local(trib, "tipo") == "TAXA_UTILIZACAO":
+                    val = _txt_local(trib, "aRecolher", "recolhido")
+                    if val:
+                        taxa_siscomex_duimp = numero_xml(val)
+                        break
 
         itens = []
-        elementos_item = root.findall(f".//{p}Itens/{p}Item", namespaces=ns)
+        elementos_item = root.xpath(".//*[local-name()='Itens']/*[local-name()='Item']")
 
         for idx, item_node in enumerate(elementos_item, start=1):
-            num_item = texto(item_node, f"{p}identificacao/{p}numeroItem", ns) or item_node.attrib.get("numero", str(idx))
-            cod_prod_duimp = texto(item_node, f"{p}produto/{p}codigo", ns)
-            ncm_xml = texto(item_node, f"{p}produto/{p}ncm", ns).strip()
+            num_item = _txt_local(item_node, "numeroItem") or item_node.attrib.get("numero", str(idx))
+            cod_prod_duimp = _txt_local(item_node, "codigo")
+            ncm_xml = _txt_local(item_node, "ncm")
 
             descricao_xml = (
-                texto(item_node, f"{p}mercadoria/{p}descricao", ns)
+                _txt_local(item_node, "descricao")
                 .replace("\n", " ")
                 .replace("\r", " ")
                 .strip()
             )
-            unidade = texto(item_node, f"{p}mercadoria/{p}unidadeComercial", ns).strip() or "UN"
-            quantidade = numero_xml(texto(item_node, f"{p}mercadoria/{p}quantidadeComercial", ns))
-            peso = numero_xml(texto(item_node, f"{p}mercadoria/{p}pesoLiquido", ns))
+            unidade = _txt_local(item_node, "unidadeComercial") or "UN"
+            quantidade = numero_xml(_txt_local(item_node, "quantidadeComercial"))
+            peso = numero_xml(_txt_local(item_node, "pesoLiquido"))
 
-            # Sempre valor FOB (valorLocalEmbarqueBRL / condicaoVenda/valorBRL)
-            valor_fob = numero_xml(
-                texto(item_node, f"{p}tributos/{p}mercadoria/{p}valorLocalEmbarqueBRL", ns)
-                or texto(item_node, f"{p}condicaoVenda/{p}valorBRL", ns)
-            )
-            frete_item = numero_xml(texto(item_node, f"{p}condicaoVenda/{p}frete/{p}valorBRL", ns))
+            # Sempre valor FOB (valorLocalEmbarqueBRL / valorBRL)
+            valor_fob = numero_xml(_txt_local(item_node, "valorLocalEmbarqueBRL", "valorBRL"))
 
             chave_busca = (descricao_xml.upper(), ncm_xml)
             if chave_busca in dicionario_pecas:
@@ -197,8 +202,8 @@ def ler_di(caminho_xml, df_base, dicionario_pecas):
                 "unidade": unidade,
                 "valor_unitario": v_un_fob,
                 "peso": peso,
-                "cif": valor_fob,  # Mantém a chave 'cif' preenchida SEMPRE com valor FOB
-                "frete_internacional": frete_item,
+                "cif": valor_fob,
+                "frete_internacional": 0.0,
                 "taxa_siscomex": 0.0,
                 "ii": 0.0,
                 "ipi": 0.0,
@@ -209,7 +214,9 @@ def ler_di(caminho_xml, df_base, dicionario_pecas):
         return pd.DataFrame(itens), df_base, dicionario_pecas
 
     except Exception as e:
-        print(f"Erro crítico no processamento do XML da DUIMP: {e}")
+        import traceback
+        print("ERRO AO LER DUIMP:", e)
+        traceback.print_exc()
         return pd.DataFrame(), df_base, dicionario_pecas
 
 
