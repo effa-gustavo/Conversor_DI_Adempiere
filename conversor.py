@@ -9,143 +9,209 @@ from lxml import etree
 BASE_DIR = Path(__file__).parent
 ARQUIVO_CUSTOS = BASE_DIR / "custos_di.xlsx"
 
-# Substituímos as pastas fixas por funções que não dependem do sistema de arquivos
-# ou simplesmente comentamos as que não são usadas no fluxo web.
+
 def gerar_log_web(nome_di, df_itens, custos):
-    # Log simplificado apenas para o console do Streamlit
-    print(f"Log gerado para DI {nome_di}")
+    print(f"Log gerado para DUIMP {nome_di}")
+
 
 def salvar_base_pecas(caminho, df):
-    # Garante que salva no caminho correto
     df.to_excel(caminho, index=False)
+
 
 # =========================
 # FUNÇÕES BÁSICAS
 # =========================
-def texto(elemento, tag):
-    achado = elemento.find(tag)
+def _ns_map(root):
+    if root.nsmap and None in root.nsmap:
+        return {"d": root.nsmap[None]}
+    return {}
+
+
+def texto(elemento, xpath, ns=None):
+    if elemento is None:
+        return ""
+    achado = elemento.find(xpath, namespaces=ns) if ns else elemento.find(xpath)
     if achado is None or achado.text is None:
         return ""
     return achado.text.strip()
 
-def numero_xml(valor):
-    if not valor or str(valor).strip() == "":
-        return 0.0
-    try:
-        return float(valor)
-    except ValueError:
-        return 0.0
 
-def numero_xml_casas_decimais(valor_str, casas_decimais):
-    if not valor_str or str(valor_str).strip() == "":
-        return 0.0
+def numero_xml(valor, padrao=0.0):
+    if valor is None or str(valor).strip() == "":
+        return padrao
     try:
-        return float(valor_str) / (10 ** casas_decimais)
+        limpo = str(valor).strip().replace(",", ".")
+        return float(limpo)
     except ValueError:
-        return 0.0
+        return padrao
+
 
 def dinheiro(valor):
     return f"{float(valor):.2f}"
+
+
+def _formatar_data_iso(data_str):
+    if not data_str:
+        return datetime.now().strftime("%Y-%m-%d")
+    parte_data = data_str.strip()[:10]
+    try:
+        datetime.strptime(parte_data, "%Y-%m-%d")
+        return parte_data
+    except ValueError:
+        return datetime.now().strftime("%Y-%m-%d")
+
 
 # =========================
 # BASE DE PEÇAS
 # =========================
 def carregar_base_pecas(caminho_excel):
     try:
-        df_base = pd.read_excel(caminho_excel, sheet_name='BASE_PECAS')
-    except ValueError:
-        df_base = pd.DataFrame(columns=['CODIGO', 'DESCRICAO', 'NCM'])
+        df_base = pd.read_excel(caminho_excel, sheet_name="BASE_PECAS")
+    except Exception:
+        df_base = pd.DataFrame(columns=["CODIGO", "DESCRICAO", "NCM"])
 
     dicionario_pecas = {}
     for _, row in df_base.iterrows():
-        chave = (str(row['DESCRICAO']).strip().upper(), str(row['NCM']).strip())
-        dicionario_pecas[chave] = row['CODIGO']
+        chave = (str(row["DESCRICAO"]).strip().upper(), str(row["NCM"]).strip())
+        dicionario_pecas[chave] = row["CODIGO"]
 
     return df_base, dicionario_pecas
 
+
 def salvar_base_pecas(caminho_excel, df_base):
+    if not Path(caminho_excel).exists():
+        return
     try:
-        with pd.ExcelWriter(caminho_excel, engine='openpyxl', mode='a', if_sheet_exists='replace') as writer:
-            df_base.to_excel(writer, sheet_name='BASE_PECAS', index=False)
+        with pd.ExcelWriter(caminho_excel, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
+            df_base.to_excel(writer, sheet_name="BASE_PECAS", index=False)
     except PermissionError:
-        print("\n" + "="*60)
+        print("\n" + "=" * 60)
         print("❌ ERRO: O EXCEL ESTÁ ABERTO!")
-        print(f"Não foi possível salvar os novos códigos na planilha porque o arquivo está aberto.")
-        print("Feche o arquivo no Excel e rode o script novamente para salvar a base.")
-        print("="*60 + "\n")
+        print("Feche o arquivo custos_di.xlsx para salvar a base de peças.")
+        print("=" * 60 + "\n")
+
+
+def _extrair_taxa_siscomex_duimp(root, ns):
+    p = "d:" if ns else ""
+    # Busca TAXA_UTILIZACAO em TotaisTributos/Tributo ou tributosCalculados/tributoCalculado
+    for trib in root.findall(f".//{p}TotaisTributos/{p}Tributo", namespaces=ns):
+        if trib.attrib.get("tipo") == "TAXA_UTILIZACAO":
+            val = texto(trib, f"{p}ARecolher", ns) or texto(trib, f"{p}Recolhido", ns)
+            if val:
+                return numero_xml(val)
+
+    for trib in root.findall(f".//{p}tributoCalculado", namespaces=ns):
+        if texto(trib, f"{p}tipo", ns) == "TAXA_UTILIZACAO":
+            val = texto(trib, f"{p}valoresBRL/{p}aRecolher", ns) or texto(trib, f"{p}valoresBRL/{p}recolhido", ns)
+            if val:
+                return numero_xml(val)
+
+    # Soma por item caso não exista no resumo
+    soma_itens = 0.0
+    for item in root.findall(f".//{p}Itens/{p}Item", namespaces=ns):
+        soma_itens += numero_xml(texto(item, f"{p}tributos/{p}mercadoria/{p}taxaUtilizacao", ns))
+    return soma_itens
+
 
 # =========================
-# LER XML DA DI
+# LER XML DA DUIMP
 # =========================
 def ler_di(caminho_xml, df_base, dicionario_pecas):
     try:
-        # 1. Leitura do XML (Flexível para arquivo ou upload)
-        if hasattr(caminho_xml, 'read'):
+        if hasattr(caminho_xml, "read"):
             caminho_xml.seek(0)
             tree = etree.parse(caminho_xml)
         else:
             tree = etree.parse(str(caminho_xml))
-            
+
         root = tree.getroot()
-        
-        # 2. Processamento dos Itens (Agora indentado dentro da função)
+        ns = _ns_map(root)
+        p = "d:" if ns else ""
+
+        numero_duimp = (
+            texto(root, f".//{p}Cabecalho/{p}NumeroDuimp", ns)
+            or texto(root, f".//{p}Resumo/{p}NumeroDuimp", ns)
+            or texto(root, f".//{p}DadosGerais/{p}identificacao/{p}numero", ns)
+        )
+
+        data_raw = (
+            texto(root, f".//{p}Resumo/{p}DataRegistro", ns)
+            or texto(root, f".//{p}DadosGerais/{p}identificacao/{p}dataRegistro", ns)
+            or texto(root, f".//{p}Cabecalho/{p}GeradoEm", ns)
+        )
+        data_duimp = _formatar_data_iso(data_raw)
+
+        taxa_siscomex_duimp = _extrair_taxa_siscomex_duimp(root, ns)
+
         itens = []
-        str_siscomex = texto(root, ".//taxaSiscomex") or texto(root, ".//taxaSiscomexDevida") or texto(root, ".//valorTaxaSiscomex")
-        taxa_siscomex_total = numero_xml_casas_decimais(str_siscomex, 2)
+        elementos_item = root.findall(f".//{p}Itens/{p}Item", namespaces=ns)
 
-        for adicao in root.findall(".//adicao"):
-            numero_di = texto(adicao, "numeroDI")
-            adicao_num = texto(adicao, "numeroAdicao")
-            ncm = texto(adicao, "dadosMercadoriaCodigoNcm")
-            peso_adicao = numero_xml_casas_decimais(texto(adicao, "dadosMercadoriaPesoLiquido"), 5)
-            cif_adicao = numero_xml_casas_decimais(texto(adicao, "iiBaseCalculo"), 2)
-            frete_internacional = numero_xml_casas_decimais(texto(adicao, "valorReaisFreteInternacional"), 2)
+        for idx, item_node in enumerate(elementos_item, start=1):
+            num_item = texto(item_node, f"{p}identificacao/{p}numeroItem", ns) or item_node.attrib.get("numero", str(idx))
+            cod_prod_duimp = texto(item_node, f"{p}produto/{p}codigo", ns)
+            ncm_xml = texto(item_node, f"{p}produto/{p}ncm", ns).strip()
 
-            mercadorias = adicao.findall("mercadoria")
-            lista_mercadorias_temp = []
-            valor_total_mercadorias = 0.0
+            descricao_xml = (
+                texto(item_node, f"{p}mercadoria/{p}descricao", ns)
+                .replace("\n", " ")
+                .replace("\r", " ")
+                .strip()
+            )
+            unidade = texto(item_node, f"{p}mercadoria/{p}unidadeComercial", ns).strip() or "UN"
+            quantidade = numero_xml(texto(item_node, f"{p}mercadoria/{p}quantidadeComercial", ns))
+            peso = numero_xml(texto(item_node, f"{p}mercadoria/{p}pesoLiquido", ns))
 
-            for i, mercadoria in enumerate(mercadorias, start=1):
-                qtd_corrigida = numero_xml_casas_decimais(texto(mercadoria, "quantidade"), 5)
-                v_un_corrigido = numero_xml_casas_decimais(texto(mercadoria, "valorUnitario"), 7)
-                valor_item = qtd_corrigida * v_un_corrigido
-                valor_total_mercadorias += valor_item
-                lista_mercadorias_temp.append({
-                    "sequencia": i, "xml_node": mercadoria, 
-                    "qtd_corrigida": qtd_corrigida, "v_un_corrigido": v_un_corrigido, "valor_item": valor_item
-                })
+            # Sempre valor FOB (valorLocalEmbarqueBRL / condicaoVenda/valorBRL)
+            valor_fob = numero_xml(
+                texto(item_node, f"{p}tributos/{p}mercadoria/{p}valorLocalEmbarqueBRL", ns)
+                or texto(item_node, f"{p}condicaoVenda/{p}valorBRL", ns)
+            )
+            frete_item = numero_xml(texto(item_node, f"{p}condicaoVenda/{p}frete/{p}valorBRL", ns))
 
-            for item in lista_mercadorias_temp:
-                merc = item["xml_node"]
-                fator_rateio = item["valor_item"] / valor_total_mercadorias if valor_total_mercadorias > 0 else 1.0 / max(len(lista_mercadorias_temp), 1)
-                
-                descricao_xml = texto(merc, "descricaoMercadoria").replace("\n", " ").replace("\r", " ").strip()
-                ncm_xml = ncm.strip()
-                chave_busca = (descricao_xml.upper(), ncm_xml)
+            chave_busca = (descricao_xml.upper(), ncm_xml)
+            if chave_busca in dicionario_pecas:
+                codigo_produto = dicionario_pecas[chave_busca]
+            elif cod_prod_duimp:
+                codigo_produto = cod_prod_duimp
+                dicionario_pecas[chave_busca] = codigo_produto
+                nova_linha = pd.DataFrame([{"CODIGO": codigo_produto, "DESCRICAO": descricao_xml.upper(), "NCM": ncm_xml}])
+                df_base = pd.concat([df_base, nova_linha], ignore_index=True)
+            else:
+                codigo_produto = (df_base["CODIGO"].max() + 1) if not df_base.empty else 25001
+                dicionario_pecas[chave_busca] = codigo_produto
+                nova_linha = pd.DataFrame([{"CODIGO": codigo_produto, "DESCRICAO": descricao_xml.upper(), "NCM": ncm_xml}])
+                df_base = pd.concat([df_base, nova_linha], ignore_index=True)
 
-                if chave_busca in dicionario_pecas:
-                    codigo_produto = dicionario_pecas[chave_busca]
-                else:
-                    codigo_produto = df_base['CODIGO'].max() + 1 if not df_base.empty else 25001
-                    dicionario_pecas[chave_busca] = codigo_produto
-                    nova_linha = pd.DataFrame([{'CODIGO': codigo_produto, 'DESCRICAO': descricao_xml.upper(), 'NCM': ncm_xml}])
-                    df_base = pd.concat([df_base, nova_linha], ignore_index=True)
+            v_un_fob = (valor_fob / quantidade) if quantidade > 0 else 0.0
 
-                itens.append({
-                    "numero_di": numero_di, "adicao": adicao_num, "item_sequencia": item["sequencia"],
-                    "codigo_produto": codigo_produto, "ncm": ncm_xml, "descricao": descricao_xml,
-                    "quantidade": item["qtd_corrigida"], "unidade": texto(merc, "unidadeMedida").strip() or "UN",
-                    "valor_unitario": item["v_un_corrigido"], "peso": peso_adicao * fator_rateio,
-                    "cif": cif_adicao * fator_rateio, "frete_internacional": frete_internacional * fator_rateio,
-                    "taxa_siscomex": taxa_siscomex_total * (cif_adicao * fator_rateio / cif_adicao) if cif_adicao > 0 else (taxa_siscomex_total / len(mercadorias)),
-                    "ii": 0.0, "ipi": 0.0, "pis": 0.0, "cofins": 0.0
-                })
+            itens.append({
+                "numero_di": numero_duimp,
+                "data_duimp": data_duimp,
+                "taxa_siscomex_duimp": taxa_siscomex_duimp,
+                "adicao": "1",
+                "item_sequencia": str(num_item),
+                "codigo_produto": codigo_produto,
+                "ncm": ncm_xml,
+                "descricao": descricao_xml,
+                "quantidade": quantidade,
+                "unidade": unidade,
+                "valor_unitario": v_un_fob,
+                "peso": peso,
+                "cif": valor_fob,  # Mantém a chave 'cif' preenchida SEMPRE com valor FOB
+                "frete_internacional": frete_item,
+                "taxa_siscomex": 0.0,
+                "ii": 0.0,
+                "ipi": 0.0,
+                "pis": 0.0,
+                "cofins": 0.0,
+            })
 
         return pd.DataFrame(itens), df_base, dicionario_pecas
 
     except Exception as e:
-        print(f"Erro crítico no processamento do XML: {e}")
+        print(f"Erro crítico no processamento do XML da DUIMP: {e}")
         return pd.DataFrame(), df_base, dicionario_pecas
+
 
 # =========================
 # LER PLANILHA DE CUSTOS E APLICAR RATEIO
@@ -157,117 +223,86 @@ def ler_custos(numero_di):
     df["numero_di"] = df["numero_di"].astype(str)
     linha = df[df["numero_di"] == str(numero_di)]
     if linha.empty:
-        raise Exception(f"DI {numero_di} não encontrada na planilha DESPESAS_DI.")
+        raise Exception(f"DUIMP {numero_di} não encontrada na planilha DESPESAS_DI.")
     return linha.iloc[0].to_dict()
 
+
 def aplicar_rateio(df_itens, custos):
-    if not isinstance(custos, dict):
-        try:
-            custos = dict(custos)
-        except:
-            custos = {}
+    custos = dict(custos) if isinstance(custos, dict) else {}
 
     peso_total = df_itens["peso"].sum()
     if peso_total <= 0:
-        raise Exception("Peso total do XML está zerado.")
+        raise Exception("Peso total do XML da DUIMP está zerado.")
 
-    # Removemos o frete_internacional da conta de despesas extras, 
-    # pois ele JÁ ESTÁ EMBUTIDO no valor CIF da mercadoria!
+    # Se taxa_siscomex não foi informada explicitamente, usa a TAXA_UTILIZACAO da DUIMP
+    if "taxa_siscomex" not in custos or custos["taxa_siscomex"] in ("", None):
+        if "taxa_siscomex_duimp" in df_itens.columns and not df_itens.empty:
+            custos["taxa_siscomex"] = float(df_itens["taxa_siscomex_duimp"].iloc[0])
+        else:
+            custos["taxa_siscomex"] = 0.0
+
+    # Inclui taxa_siscomex (TAXA_UTILIZACAO) no rateio por peso; impostos permanecem zerados
     despesas_por_peso = [
-        "armazenagem", "honorarios_despachante", "liberacao_bl",
-        "afrmm", "frete_nacional", "taxa_siscomex"
+        "armazenagem",
+        "honorarios_despachante",
+        "liberacao_bl",
+        "afrmm",
+        "frete_nacional",
+        "taxa_siscomex",
     ]
 
     for despesa in despesas_por_peso:
-        valor_input = custos.get(despesa, 0.0)
-        try:
-            valor_total = float(valor_input) if valor_input != "" and valor_input is not None else 0.0
-        except (ValueError, TypeError):
-            valor_total = 0.0
-            
-        # Rateia apenas as despesas reais pagas por fora (como Armazém, Siscomex, etc.)
-        if peso_total > 0 and valor_total > 0:
-            df_itens[f"{despesa}_rateado"] = (df_itens["peso"] / peso_total * valor_total)
+        valor_total = numero_xml(custos.get(despesa, 0.0))
+        if valor_total > 0:
+            df_itens[f"{despesa}_rateado"] = (df_itens["peso"] / peso_total) * valor_total
         else:
             df_itens[f"{despesa}_rateado"] = 0.0
 
-    # Força o frete internacional rateado como 0.0 para não duplicar o CIF
     df_itens["frete_internacional_rateado"] = 0.0
 
-    # Soma apenas os custos extras reais (ex: taxa siscomex que você digitou)
     df_itens["custo_extra_rateado"] = (
-        df_itens.get("armazenagem_rateado", 0.0)
-        + df_itens.get("honorarios_despachante_rateado", 0.0)
-        + df_itens.get("liberacao_bl_rateado", 0.0)
-        + df_itens.get("afrmm_rateado", 0.0)
-        + df_itens.get("frete_nacional_rateado", 0.0)
-        + df_itens.get("taxa_siscomex_rateado", 0.0)
+        df_itens["armazenagem_rateado"]
+        + df_itens["honorarios_despachante_rateado"]
+        + df_itens["liberacao_bl_rateado"]
+        + df_itens["afrmm_rateado"]
+        + df_itens["frete_nacional_rateado"]
+        + df_itens["taxa_siscomex_rateado"]
     )
 
-    # Custo total do item = CIF (que já tem mercadoria + frete internacional) + impostos + despesas extras reais
-    df_itens["custo_total_estimado"] = (
-        df_itens["cif"]
-        + df_itens.get("ii", 0.0)
-        + df_itens.get("ipi", 0.0)
-        + df_itens.get("pis", 0.0)
-        + df_itens.get("cofins", 0.0)
-        + df_itens["custo_extra_rateado"]
-    )
+    # Base FOB + despesas rateadas (impostos ignorados por enquanto)
+    df_itens["custo_total_estimado"] = df_itens["cif"] + df_itens["custo_extra_rateado"]
     return df_itens
 
-# =========================
-# GERAR LOG E PLANILHA DE CONFERÊNCIA
-# =========================
-def gerar_log(nome_arquivo, df_itens, custos):
-
-    numero_di = df_itens["numero_di"].iloc[0]
-    caminho_log = PASTA_LOGS / f"{nome_arquivo}_rateio_log.txt"
-
-    linhas = [
-        "LOG DE RATEIO DA DI",
-        "=" * 50,
-        f"Data/hora: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}",
-        f"DI: {numero_di}",
-        f"Processo/Lote: {custos.get('processo', '')}",
-        "",
-        f"Quantidade de itens: {len(df_itens)}",
-        f"Peso total XML: {df_itens['peso'].sum():,.2f}",
-        f"CIF total XML: R$ {df_itens['cif'].sum():,.2f}",
-        f"Taxa Siscomex Planilha: R$ {df_itens['taxa_siscomex_rateado'].sum():,.2f}",
-        "",
-        "Status: RATEIO GERADO COM SUCESSO."
-    ]
-    caminho_log.write_text("\n".join(linhas), encoding="utf-8")
-
-def gerar_planilha_conferencia(nome_arquivo, df_itens):
-    caminho_excel = PASTA_CONFERENCIA / f"{nome_arquivo}_conferencia_rateio.xlsx"
-    df_itens.to_excel(caminho_excel, index=False)
 
 # =========================
-# GERAR XML TESTE ADEMPIERE
+# GERAR XML PARA ADEMPIERE
 # =========================
 def gerar_xml_adempiere_teste(nome_arquivo, df_itens, custos):
-
     custos = dict(custos) if isinstance(custos, dict) else {}
 
-    numero_di = str(df_itens["numero_di"].iloc[0])
+    numero_duimp = str(custos.get("numero_di") or df_itens["numero_di"].iloc[0])
+    data_duimp = str(
+        custos.get("data_duimp")
+        or (df_itens["data_duimp"].iloc[0] if "data_duimp" in df_itens.columns else datetime.now().strftime("%Y-%m-%d"))
+    )
     processo = str(custos.get("processo", ""))
+    cfop_informado = str(custos.get("cfop", "3101"))
 
     ns = "http://www.portalfiscal.inf.br/nfe"
     NSMAP = {None: ns}
 
     nfeProc = etree.Element("nfeProc", nsmap=NSMAP, versao="4.00")
     NFe = etree.SubElement(nfeProc, "NFe")
-    infNFe = etree.SubElement(NFe, "infNFe", Id=f"NFeTESTE{numero_di}", versao="4.00")
+    infNFe = etree.SubElement(NFe, "infNFe", Id=f"NFeTESTE{numero_duimp[-20:]}", versao="4.00")
 
     # Ide
     ide = etree.SubElement(infNFe, "ide")
     etree.SubElement(ide, "cUF").text = "13"
-    etree.SubElement(ide, "cNF").text = numero_di[-8:]
+    etree.SubElement(ide, "cNF").text = numero_duimp[-8:]
     etree.SubElement(ide, "natOp").text = "IMPORTACAO"
     etree.SubElement(ide, "mod").text = "55"
     etree.SubElement(ide, "serie").text = "7"
-    etree.SubElement(ide, "nNF").text = numero_di[-6:]
+    etree.SubElement(ide, "nNF").text = numero_duimp[-6:]
     etree.SubElement(ide, "dhEmi").text = datetime.now().strftime("%Y-%m-%dT%H:%M:%S-04:00")
     etree.SubElement(ide, "dhSaiEnt").text = datetime.now().strftime("%Y-%m-%dT%H:%M:%S-04:00")
     etree.SubElement(ide, "tpNF").text = "0"
@@ -313,26 +348,19 @@ def gerar_xml_adempiere_teste(nome_arquivo, df_itens, custos):
     etree.SubElement(enderDest, "cMun").text = "9999999"
     etree.SubElement(enderDest, "xMun").text = "EXTERIOR"
     etree.SubElement(enderDest, "UF").text = "EX"
-    # ---> AJUSTE: Código do País do Fornecedor para 1600
     etree.SubElement(enderDest, "cPais").text = "1600"
     etree.SubElement(enderDest, "xPais").text = "CHINA"
     etree.SubElement(dest, "indIEDest").text = "9"
 
-    
-    total_produtos = 0
-    total_nf = 0
-
-    cfop_informado = custos.get("cfop", "3101")
+    total_produtos = 0.0
 
     for index, linha in df_itens.iterrows():
         det = etree.SubElement(infNFe, "det", nItem=str(index + 1))
         prod = etree.SubElement(det, "prod")
 
+        # Sempre valor FOB
         valor_produto = round(float(linha["cif"]), 2)
-        custo_total = round(float(linha["custo_total_estimado"]), 2)
-
         total_produtos += valor_produto
-        total_nf += custo_total
 
         codigo_produto = str(linha.get("codigo_produto", f"{linha['adicao']}-{linha['item_sequencia']}"))
         etree.SubElement(prod, "cProd").text = codigo_produto
@@ -342,33 +370,33 @@ def gerar_xml_adempiere_teste(nome_arquivo, df_itens, custos):
         etree.SubElement(prod, "CFOP").text = cfop_informado
         etree.SubElement(prod, "uCom").text = str(linha["unidade"]).strip() or "UN"
         etree.SubElement(prod, "qCom").text = f"{float(linha['quantidade']):.4f}"
-        
+
         quantidade = float(linha["quantidade"])
         v_unitario_corrigido = (valor_produto / quantidade) if quantidade > 0 else 0.0
-        
-        v_un_str = f"{v_unitario_corrigido:.10f}".rstrip('0')
-        if v_un_str.endswith('.'):
+
+        v_un_str = f"{v_unitario_corrigido:.10f}".rstrip("0")
+        if v_un_str.endswith("."):
             v_un_str += "00"
-        
+
         etree.SubElement(prod, "vUnCom").text = v_un_str
         etree.SubElement(prod, "vProd").text = dinheiro(valor_produto)
         etree.SubElement(prod, "cEANTrib").text = "SEM GTIN"
         etree.SubElement(prod, "uTrib").text = str(linha["unidade"]).strip() or "UN"
         etree.SubElement(prod, "qTrib").text = f"{float(linha['quantidade']):.4f}"
         etree.SubElement(prod, "vUnTrib").text = v_un_str
-        
-        # Despesas Acessórias do Item (Fretes + Honorários + Taxa Siscomex, etc)
+
         etree.SubElement(prod, "vOutro").text = dinheiro(linha["custo_extra_rateado"])
         etree.SubElement(prod, "indTot").text = "1"
 
+        # Tag DI preenchida com número e data da DUIMP
         DI = etree.SubElement(prod, "DI")
-        etree.SubElement(DI, "nDI").text = str(numero_di)
-        etree.SubElement(DI, "dDI").text = datetime.now().strftime("%Y-%m-%d")
+        etree.SubElement(DI, "nDI").text = numero_duimp
+        etree.SubElement(DI, "dDI").text = data_duimp
         etree.SubElement(DI, "xLocDesemb").text = "MANAUS"
         etree.SubElement(DI, "UFDesemb").text = "AM"
-        etree.SubElement(DI, "dDesemb").text = datetime.now().strftime("%Y-%m-%d")
+        etree.SubElement(DI, "dDesemb").text = data_duimp
         etree.SubElement(DI, "tpViaTransp").text = "1"
-        etree.SubElement(DI, "vAFRMM").text = dinheiro(linha.get("afrmm_rateado", 0))
+        etree.SubElement(DI, "vAFRMM").text = dinheiro(linha.get("afrmm_rateado", 0.0))
         etree.SubElement(DI, "tpIntermedio").text = "1"
         etree.SubElement(DI, "cExportador").text = "FORNECEDOR"
 
@@ -377,14 +405,13 @@ def gerar_xml_adempiere_teste(nome_arquivo, df_itens, custos):
         etree.SubElement(adi, "nSeqAdic").text = str(linha["item_sequencia"])
         etree.SubElement(adi, "cFabricante").text = "FORNECEDOR"
 
+        # Impostos zerados por enquanto
         imposto = etree.SubElement(det, "imposto")
-        
         ICMS = etree.SubElement(imposto, "ICMS")
         ICMS40 = etree.SubElement(ICMS, "ICMS40")
         etree.SubElement(ICMS40, "orig").text = "1"
         etree.SubElement(ICMS40, "CST").text = "41"
 
-        # ---> AJUSTE: Impostos Zerados e Tags Corrigidas para CSTs de Não Tributado/Outros
         imposto_ii = etree.SubElement(imposto, "II")
         etree.SubElement(imposto_ii, "vBC").text = "0.00"
         etree.SubElement(imposto_ii, "vDespAdu").text = "0.00"
@@ -397,7 +424,7 @@ def gerar_xml_adempiere_teste(nome_arquivo, df_itens, custos):
         etree.SubElement(IPINT, "CST").text = "05"
 
         PIS = etree.SubElement(imposto, "PIS")
-        PISAliq = etree.SubElement(PIS, "PISAliq") 
+        PISAliq = etree.SubElement(PIS, "PISAliq")
         etree.SubElement(PISAliq, "CST").text = "01"
         etree.SubElement(PISAliq, "vBC").text = "0.00"
         etree.SubElement(PISAliq, "pPIS").text = "0.0000"
@@ -433,82 +460,30 @@ def gerar_xml_adempiere_teste(nome_arquivo, df_itens, custos):
     etree.SubElement(ICMSTot, "vIPIDevol").text = "0.00"
     etree.SubElement(ICMSTot, "vPIS").text = "0.00"
     etree.SubElement(ICMSTot, "vCOFINS").text = "0.00"
-    
-    # As despesas extras rateadas e a Taxa Siscomex são injetadas em vOutro
-    etree.SubElement(ICMSTot, "vOutro").text = dinheiro(df_itens["custo_extra_rateado"].sum())
-        
-    soma_sefaz = total_produtos + df_itens["custo_extra_rateado"].sum()
-    etree.SubElement(ICMSTot, "vNF").text = dinheiro(soma_sefaz)
+
+    total_extra = float(df_itens["custo_extra_rateado"].sum())
+    etree.SubElement(ICMSTot, "vOutro").text = dinheiro(total_extra)
+    etree.SubElement(ICMSTot, "vNF").text = dinheiro(total_produtos + total_extra)
 
     transp = etree.SubElement(infNFe, "transp")
     etree.SubElement(transp, "modFrete").text = "0"
 
     infAdic = etree.SubElement(infNFe, "infAdic")
     etree.SubElement(infAdic, "infCpl").text = (
-        f"XML teste gerado via Python. DI {numero_di}. Processo {processo}."
+        f"XML teste gerado via Python. DUIMP {numero_duimp} ({data_duimp}). Processo {processo}."
     )
 
-    xml_bytes = etree.tostring(
-        nfeProc, 
-        pretty_print=True, 
-        xml_declaration=True, 
-        encoding="utf-8"
-    )
-    return xml_bytes
+    return etree.tostring(nfeProc, pretty_print=True, xml_declaration=True, encoding="utf-8")
 
-# =========================
-# PROCESSAR ARQUIVOS
-# =========================
-def main():
-    arquivos = list(PASTA_ENTRADA.glob("*.xml"))
-
-    if not arquivos:
-        print("Nenhum XML encontrado na pasta entrada_di.")
-        return
-
-    print("Carregando Base de Peças do Excel...")
-    df_base, dicionario_pecas = carregar_base_pecas(ARQUIVO_CUSTOS)
-
-    for arquivo in arquivos:
-        print(f"Lendo arquivo: {arquivo.name}")
-
-        df_itens, df_base, dicionario_pecas = ler_di(arquivo, df_base, dicionario_pecas)
-
-        if df_itens.empty:
-            print("Nenhum item encontrado no XML.")
-            continue
-
-        numero_di = df_itens["numero_di"].iloc[0]
-        custos = ler_custos(numero_di)
-        df_itens = aplicar_rateio(df_itens, custos)
-        
-        gerar_log(arquivo.stem, df_itens, custos)
-        gerar_planilha_conferencia(arquivo.stem, df_itens)
-        gerar_xml_adempiere_teste(arquivo.stem, df_itens, custos)
-
-    print("Salvando base atualizada de peças no Excel...")
-    salvar_base_pecas(ARQUIVO_CUSTOS, df_base)
-    print("Processo concluído com sucesso!")
 
 def processar_di_via_web(uploaded_file, dados_formulario):
-    # 1. Carrega base de peças (isso pode ficar igual)
     df_base, dicionario_pecas = carregar_base_pecas(ARQUIVO_CUSTOS)
-    
     df_itens, df_base, dicionario_pecas = ler_di(uploaded_file, df_base, dicionario_pecas)
-    
+
     if df_itens.empty:
         return pd.DataFrame()
-    
+
     custos = dict(dados_formulario) if isinstance(dados_formulario, dict) else {}
-
-    # 3. Aplica os custos (dados_formulario é o dicionário que você montará no app_final_sl)
-    df_itens = aplicar_rateio(df_itens, dados_formulario)
-    
-    # 4. Atualiza a base de peças no Excel
+    df_itens = aplicar_rateio(df_itens, custos)
     salvar_base_pecas(ARQUIVO_CUSTOS, df_base)
-    
-    # Retorna o DataFrame para o Streamlit poder criar o download
     return df_itens
-
-if __name__ == "__main__":
-    main()
