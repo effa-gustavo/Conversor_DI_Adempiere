@@ -288,6 +288,9 @@ def gerar_xml_adempiere_teste(nome_arquivo, df_itens, custos):
     custos = dict(custos) if isinstance(custos, dict) else {}
 
     numero_duimp = str(custos.get("numero_di") or df_itens["numero_di"].iloc[0])
+    digitos_duimp = "".join(ch for ch in numero_duimp if ch.isdigit()) or "0000000000"
+    n_di_xml = digitos_duimp[-10:]
+
     data_duimp = str(
         custos.get("data_duimp")
         or (df_itens["data_duimp"].iloc[0] if "data_duimp" in df_itens.columns else datetime.now().strftime("%Y-%m-%d"))
@@ -300,16 +303,16 @@ def gerar_xml_adempiere_teste(nome_arquivo, df_itens, custos):
 
     nfeProc = etree.Element("nfeProc", nsmap=NSMAP, versao="4.00")
     NFe = etree.SubElement(nfeProc, "NFe")
-    infNFe = etree.SubElement(NFe, "infNFe", Id=f"NFeTESTE{numero_duimp[-20:]}", versao="4.00")
+    infNFe = etree.SubElement(NFe, "infNFe", Id=f"NFeTESTE{digitos_duimp[-12:]}", versao="4.00")
 
     # Ide
     ide = etree.SubElement(infNFe, "ide")
     etree.SubElement(ide, "cUF").text = "13"
-    etree.SubElement(ide, "cNF").text = numero_duimp[-8:]
+    etree.SubElement(ide, "cNF").text = digitos_duimp[-8:].zfill(8)
     etree.SubElement(ide, "natOp").text = "IMPORTACAO"
     etree.SubElement(ide, "mod").text = "55"
     etree.SubElement(ide, "serie").text = "7"
-    etree.SubElement(ide, "nNF").text = numero_duimp[-6:]
+    etree.SubElement(ide, "nNF").text = digitos_duimp[-6:].zfill(6)
     etree.SubElement(ide, "dhEmi").text = datetime.now().strftime("%Y-%m-%dT%H:%M:%S-04:00")
     etree.SubElement(ide, "dhSaiEnt").text = datetime.now().strftime("%Y-%m-%dT%H:%M:%S-04:00")
     etree.SubElement(ide, "tpNF").text = "0"
@@ -397,7 +400,7 @@ def gerar_xml_adempiere_teste(nome_arquivo, df_itens, custos):
 
         # Tag DI preenchida com número e data da DUIMP
         DI = etree.SubElement(prod, "DI")
-        etree.SubElement(DI, "nDI").text = numero_duimp
+        etree.SubElement(DI, "nDI").text = n_di_xml
         etree.SubElement(DI, "dDI").text = data_duimp
         etree.SubElement(DI, "xLocDesemb").text = "MANAUS"
         etree.SubElement(DI, "UFDesemb").text = "AM"
@@ -408,7 +411,7 @@ def gerar_xml_adempiere_teste(nome_arquivo, df_itens, custos):
         etree.SubElement(DI, "cExportador").text = "FORNECEDOR"
 
         adi = etree.SubElement(DI, "adi")
-        etree.SubElement(adi, "nAdicao").text = str(linha["adicao"])
+        etree.SubElement(adi, "nAdicao").text = str(linha["adicao"]).zfill(3)
         etree.SubElement(adi, "nSeqAdic").text = str(linha["item_sequencia"])
         etree.SubElement(adi, "cFabricante").text = "FORNECEDOR"
 
