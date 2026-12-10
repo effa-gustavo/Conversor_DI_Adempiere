@@ -170,8 +170,8 @@ def ler_di(caminho_xml, df_base, dicionario_pecas):
             quantidade = numero_xml(_txt_local(item_node, "quantidadeComercial"))
             peso = numero_xml(_txt_local(item_node, "pesoLiquido"))
 
-            # Sempre valor FOB (valorLocalEmbarqueBRL / valorBRL)
-            valor_fob = numero_xml(_txt_local(item_node, "valorLocalEmbarqueBRL", "valorBRL"))
+            valor_cif = numero_xml(_txt_local(item_node, "valorAduaneiroBRL"))
+            v_un_cif = (valor_cif / quantidade) if quantidade > 0 else 0.0
 
             chave_busca = (descricao_xml.upper(), ncm_xml)
             if chave_busca in dicionario_pecas:
@@ -200,9 +200,9 @@ def ler_di(caminho_xml, df_base, dicionario_pecas):
                 "descricao": descricao_xml,
                 "quantidade": quantidade,
                 "unidade": unidade,
-                "valor_unitario": v_un_fob,
+                "valor_unitario": v_un_cif,
                 "peso": peso,
-                "cif": valor_fob,
+                "cif": valor_cif,
                 "frete_internacional": 0.0,
                 "taxa_siscomex": 0.0,
                 "ii": 0.0,
