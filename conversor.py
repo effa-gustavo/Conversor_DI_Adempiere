@@ -187,7 +187,6 @@ def ler_di(caminho_xml, df_base, dicionario_pecas):
                 nova_linha = pd.DataFrame([{"CODIGO": codigo_produto, "DESCRICAO": descricao_xml.upper(), "NCM": ncm_xml}])
                 df_base = pd.concat([df_base, nova_linha], ignore_index=True)
 
-            v_un_fob = (valor_fob / quantidade) if quantidade > 0 else 0.0
 
             itens.append({
                 "numero_di": numero_duimp,
